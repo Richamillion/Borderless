@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Borderless: card collection server. Python standard library only (no pip packages), so
 updates of the base image are unlikely to break it. Data lives in DATA_DIR."""
-import base64, csv, gzip, hmac, io, json, logging, os, re, sqlite3, threading, time
+import base64, csv, gzip, hmac, io, json, logging, os, re, sqlite3, threading, time, unicodedata
 import urllib.error, urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, quote, urlparse
 
 DATA = os.environ.get("DATA_DIR", "/data")
 PORT = int(os.environ.get("PORT", "8080"))
@@ -18,7 +18,7 @@ REFRESH_HOURS = float(os.environ.get("PRICE_REFRESH_HOURS", "24") or 0)
 AUTH_USER = os.environ.get("AUTH_USER", "")
 AUTH_PASS = os.environ.get("AUTH_PASSWORD", "")
 STATIC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("borderless")
@@ -75,7 +75,19 @@ def migrate():
         """)
         c.execute("PRAGMA user_version=1")
         c.commit()
-    # future migrations: if v < 2: ... ; PRAGMA user_version=2
+    if v < 2:
+        # Saved locations: lets a location exist before any card is in it.
+        # queue: copies waiting to be listed on TCGplayer.
+        c.executescript("""
+        CREATE TABLE IF NOT EXISTS locations(name TEXT PRIMARY KEY, created_at REAL);
+        CREATE TABLE IF NOT EXISTS queue(
+          id INTEGER PRIMARY KEY AUTOINCREMENT, card_id INTEGER NOT NULL REFERENCES cards(id) ON DELETE CASCADE,
+          qty INTEGER NOT NULL, price REAL, cond TEXT DEFAULT '', note TEXT DEFAULT '', created_at REAL);
+        CREATE INDEX IF NOT EXISTS queue_card ON queue(card_id);
+        """)
+        c.execute("PRAGMA user_version=2")
+        c.commit()
+    # future migrations: if v < 3: ... ; PRAGMA user_version=3
 
 
 def setting(k, default=None):
@@ -281,6 +293,410 @@ def import_json(data, source="import"):
             raise
 
 
+# ---------------------------------------------------------------- locations and moves
+def clean_loc(v):
+    return re.sub(r"\s+", " ", str(v or "")).strip()[:120]
+
+
+def saved_locations():
+    return [r[0] for r in db().execute("SELECT name FROM locations ORDER BY name COLLATE NOCASE")]
+
+
+def location_list():
+    """Every location: ones holding cards plus saved empty ones, with counts."""
+    out = {}
+    for r in db().execute(
+            "SELECT c.loc, COUNT(*) n, SUM(c.qty) q, SUM(MIN(c.sell, c.qty)) s, "
+            "SUM(c.qty * COALESCE(CASE c.finish WHEN 'foil' THEN COALESCE(s.usd_foil, s.usd) "
+            "WHEN 'etched' THEN COALESCE(s.usd_etched, s.usd_foil, s.usd) ELSE COALESCE(s.usd, s.usd_foil) END, 0)) v "
+            "FROM cards c LEFT JOIN scry s ON s.sid=c.sid GROUP BY c.loc"):
+        out[r["loc"] or ""] = {"name": r["loc"] or "", "rows": r["n"], "copies": r["q"] or 0, "selling": r["s"] or 0,
+                               "value": round(r["v"] or 0, 2), "saved": False}
+    for name in saved_locations():
+        out.setdefault(name, {"name": name, "rows": 0, "copies": 0, "selling": 0, "value": 0, "saved": True})["saved"] = True
+    return sorted(out.values(), key=lambda o: (o["name"] == "", o["name"].lower()))
+
+
+def create_location(name):
+    name = clean_loc(name)
+    if not name:
+        raise ValueError("A location needs a name.")
+    with write_lock:
+        c = db()
+        if c.execute("SELECT 1 FROM locations WHERE name=?", (name,)).fetchone() or \
+                c.execute("SELECT 1 FROM cards WHERE loc=? LIMIT 1", (name,)).fetchone():
+            raise ValueError('There is already a location named "%s".' % name)
+        c.execute("INSERT INTO locations(name, created_at) VALUES(?,?)", (name, time.time()))
+        add_log("bulk", name="Locations", loc=name, field="loc", new=name, msg='Created location "%s"' % name)
+        c.commit()
+    return name
+
+
+def delete_location(name):
+    with write_lock:
+        c = db()
+        n = c.execute("SELECT COUNT(*) FROM cards WHERE loc=?", (name,)).fetchone()[0]
+        if n:
+            raise ValueError('"%s" still holds %d rows. Move or merge them first.' % (name, n))
+        if c.execute("DELETE FROM locations WHERE name=?", (name,)).rowcount:
+            add_log("bulk", name="Locations", loc=name, field="loc", old=name, msg='Removed empty location "%s"' % name)
+        c.commit()
+
+
+def rename_location(old, new, source="page"):
+    """Rename a location. If the new name is already in use, the two merge."""
+    new = clean_loc(new)
+    if not old:
+        raise ValueError("Pick a location to rename.")
+    if not new:
+        raise ValueError("The new name can't be empty.")
+    if new == old:
+        return {"rows": 0, "merged": False}
+    with write_lock:
+        c = db()
+        try:
+            merged = bool(c.execute("SELECT 1 FROM cards WHERE loc=? LIMIT 1", (new,)).fetchone() or
+                          c.execute("SELECT 1 FROM locations WHERE name=?", (new,)).fetchone())
+            rows = c.execute("SELECT * FROM cards WHERE loc=?", (old,)).fetchall()
+            was_saved = c.execute("SELECT 1 FROM locations WHERE name=?", (old,)).fetchone()
+            if not rows and not was_saved:
+                raise ValueError('There is no location named "%s".' % old)
+            note = ('merged into "%s"' if merged else 'renamed to "%s"') % new
+            now = time.time()
+            for r in rows:
+                add_log("field", r, "loc", old, new, source=source, msg="Location " + note)
+            c.execute("UPDATE cards SET loc=?, updated_at=? WHERE loc=?", (new, now, old))
+            c.execute("DELETE FROM locations WHERE name=?", (old,))
+            if was_saved:
+                c.execute("INSERT OR IGNORE INTO locations(name, created_at) VALUES(?,?)", (new, now))
+            add_log("bulk", name="Locations", loc=new, field="loc", old=old, new=new, source=source,
+                    msg='"%s" %s (%d rows, %d cards)' % (old, note, len(rows), sum(r["qty"] or 0 for r in rows)))
+            c.commit()
+        except Exception:
+            c.rollback()
+            raise
+    return {"rows": len(rows), "merged": merged}
+
+
+def move_copies(moves, to, source="page", note=None):
+    """Move copies to a location. moves: [{"id": row id, "qty": copies}]. Moving part of a row splits it:
+    the moved copies get a new row. Copies not listed for sale move first, so the selling count stays
+    with the copies left behind unless more are moved than are unlisted."""
+    to = clean_loc(to)
+    if not to:
+        raise ValueError("Pick a location to move to.")
+    want = {}
+    for m in moves or []:
+        try:
+            cid, n = int(m.get("id")), int(m.get("qty") if m.get("qty") is not None else -1)
+        except (TypeError, ValueError, AttributeError):
+            raise ValueError("Each move needs a row id and a number of copies.")
+        want[cid] = want.get(cid, 0) + n if n >= 0 else -1  # -1 means the whole row
+    moved_rows = moved_copies = split = selling_moved = 0
+    with write_lock:
+        c = db()
+        try:
+            now = time.time()
+            for cid, n in want.items():
+                r = get_card(cid)
+                if not r:
+                    raise ValueError("A card in this move is gone. Refresh and try again.")
+                qty, sell = r["qty"] or 0, min(r["sell"] or 0, r["qty"] or 0)
+                if n < 0:
+                    n = qty
+                if n == 0 or r["loc"] == to:
+                    continue
+                if n > qty:
+                    raise ValueError("%s in %s has only %d copies now, not %d. Refresh and try again." %
+                                     (r["name"], r["loc"] or "no location", qty, n))
+                ms = max(0, n - (qty - sell))  # listed copies that have to move too
+                if n == qty:
+                    add_log("field", r, "loc", r["loc"], to, source=source, msg=note)
+                    c.execute("UPDATE cards SET loc=?, updated_at=? WHERE id=?", (to, now, cid))
+                else:
+                    o = row_out(r)
+                    o.update(loc=to, qty=n, sell=ms, key=None)
+                    if not ms:
+                        o.update(tl="", tc="", tp=None)
+                    nid = insert_card(o, "site")
+                    c.execute("UPDATE cards SET key=? WHERE id=?", ("site-%d" % nid, nid))
+                    add_log("field", {"id": nid, "name": r["name"], "loc": to}, "loc", r["loc"], to, source=source,
+                            msg="%d of %d copies split off%s" % (n, qty, "; " + note if note else ""))
+                    add_log("field", r, "qty", qty, qty - n, source=source, msg="%d moved to %s" % (n, to))
+                    if ms:
+                        add_log("field", r, "sell", sell, sell - ms, source=source, msg="%d listed copies moved to %s" % (ms, to))
+                    c.execute("UPDATE cards SET qty=?, sell=?, updated_at=? WHERE id=?", (qty - n, sell - ms, now, cid))
+                    trim_queue(cid)
+                    split += 1
+                moved_rows += 1
+                moved_copies += n
+                selling_moved += ms
+            if moved_rows:
+                add_log("bulk", name="Whole collection", loc=to, field="loc", new=to, source=source,
+                        msg='Moved %d cards from %d rows to "%s"%s' % (moved_copies, moved_rows, to, " (%s)" % note if note else ""))
+            c.commit()
+        except Exception:
+            c.rollback()
+            raise
+    return {"rows": moved_rows, "copies": moved_copies, "split": split, "selling_moved": selling_moved, "to": to}
+
+
+# ---------------------------------------------------------------- decklists
+SECTION_WORDS = {"commander", "commanders", "command zone", "deck", "main", "mainboard", "main board", "maindeck",
+                 "main deck", "sideboard", "side board", "side", "companion", "companions", "maybeboard", "maybe board",
+                 "maybe", "considering", "token", "tokens", "about", "attractions", "stickers", "outside the game"}
+SKIP_SECTIONS = {"maybeboard", "maybe board", "maybe", "considering", "token", "tokens", "about"}
+
+
+def norm_name(s):
+    s = unicodedata.normalize("NFKD", str(s or ""))
+    s = "".join(ch for ch in s if not unicodedata.combining(ch))
+    s = s.replace("\u2019", "'").replace("\u2018", "'").replace("\u201c", '"').replace("\u201d", '"')
+    s = re.sub(r"\s*/{1,2}\s*", " // ", s)
+    return re.sub(r"\s+", " ", s).strip().lower()
+
+
+def parse_decklist(text):
+    """Read a pasted decklist. Accepts "1 Name", "1x Name", "Name", with optional "(SET) 123" and *F* / *E*
+    markers (Moxfield, Archidekt, MTG Arena and plain text). Section headers are skipped; cards under
+    Maybeboard, Considering and Tokens are listed as skipped."""
+    lines, section = [], ""
+    for i, raw in enumerate(str(text or "").splitlines(), 1):
+        line = raw.strip()
+        if not line:
+            continue
+        head = re.sub(r"^(?://+|#+)\s*", "", line) if re.match(r"^(//|#)", line) else None
+        cand = (head if head is not None else line).rstrip(":").strip()
+        cand_h = re.sub(r"\s*\(\d+\)$", "", cand).strip().lower()
+        if head is not None or cand_h in SECTION_WORDS or (line.endswith(":") and not re.match(r"^\d", line)) or \
+                re.match(r"^[A-Za-z][A-Za-z ]*\(\d+\)\s*:?$", line):
+            section = cand_h
+            continue
+        if section == "about" and re.match(r"^name\s", line, re.I):
+            continue
+        m = re.match(r"^(?:SB:\s*)?(\d+)\s*[xX]?\s+(.+)$", line)
+        qty, rest = (int(m.group(1)), m.group(2)) if m else (1, re.sub(r"^SB:\s*", "", line))
+        fin = ""
+        for tok in re.findall(r"\*([^*]*)\*", rest):
+            t = tok.strip().lower()
+            if t in ("f", "foil"):
+                fin = "foil"
+            elif t in ("e", "etched"):
+                fin = "etched"
+        rest = re.sub(r"\*[^*]*\*", " ", rest)      # *F*, *CMDR* markers
+        rest = re.sub(r"\^[^^]*\^", " ", rest)      # Archidekt ^tags^
+        rest = re.sub(r"\[[^\]]*\]", " ", rest)     # Archidekt [Categories]
+        rest = re.sub(r"\s#\S.*$", " ", " " + rest)  # #tags
+        rest = re.sub(r"\s+", " ", rest).strip()
+        set_code = num = ""
+        m = re.search(r"\s\(([A-Za-z0-9]{2,6})\)(?:\s+([^\s()]+))?$", " " + rest)
+        if m:
+            set_code, num = m.group(1).lower(), (m.group(2) or "")
+            rest = (" " + rest)[:m.start()].strip()
+        if not rest or qty <= 0:
+            continue
+        lines.append({"line": i, "text": line[:200], "qty": qty, "name": rest, "set": set_code, "num": num, "fin": fin,
+                      "section": section, "skipped": section in SKIP_SECTIONS})
+    return lines
+
+
+def decklist_preview(text, to):
+    """For each decklist line, which rows the copies would come from (default picks), how many are already in
+    the target location, and what's missing. Nothing is saved."""
+    to = clean_loc(to)
+    lines = parse_decklist(text)
+    rows = [row_out(r) for r in db().execute(CARD_SQL + "WHERE c.qty>0")]
+    by_full, by_front = {}, {}
+    for r in rows:
+        n = norm_name(r["name"])
+        by_full.setdefault(n, []).append(r)
+        by_front.setdefault(n.split(" // ")[0], []).append(r)
+    used = {}      # row id -> copies already given to an earlier line
+    out = []
+    for ln in lines:
+        n = norm_name(ln["name"])
+        match = by_full.get(n) or by_front.get(n) or by_front.get(n.split(" // ")[0]) or []
+        o = dict(ln, already=0, take=0, status="", cands=[])
+        if ln["skipped"]:
+            o["status"] = "skipped"
+            out.append(o)
+            continue
+        if match:
+            o["name"] = match[0]["name"]
+        here = [r for r in match if r["loc"] == to and to]
+        for r in here:
+            k = min(ln["qty"] - o["already"], r["qty"] - used.get(r["id"], 0))
+            if k > 0:
+                o["already"] += k
+                used[r["id"]] = used.get(r["id"], 0) + k
+        need = ln["qty"] - o["already"]
+
+        def pref(r):
+            printing = 2 if ln["set"] and r["set"] == ln["set"] and (not ln["num"] or r["num"] == ln["num"]) else \
+                1 if ln["set"] and r["set"] == ln["set"] else 0
+            unl = max(0, r["qty"] - min(r["sell"] or 0, r["qty"]) - used.get(r["id"], 0))
+            return (-printing, -(1 if ln["fin"] and r["fin"] == ln["fin"] else 0), -(1 if unl else 0), -unl, -r["qty"])
+        cands = sorted([r for r in match if r["loc"] != to or not to], key=pref)
+        picks = {}
+        for listed_ok in (False, True):  # copies not listed for sale first
+            for r in cands:
+                if need <= 0:
+                    break
+                left = r["qty"] - used.get(r["id"], 0)
+                if not listed_ok:
+                    left = min(left, max(0, r["qty"] - min(r["sell"] or 0, r["qty"]) - used.get(r["id"], 0)))
+                k = min(need, left)
+                if k > 0:
+                    picks[r["id"]] = picks.get(r["id"], 0) + k
+                    used[r["id"]] = used.get(r["id"], 0) + k
+                    need -= k
+        o["take"] = sum(picks.values())
+        o["cands"] = [{"id": r["id"], "loc": r["loc"], "set": r["set"], "num": r["num"], "fin": r["fin"], "qty": r["qty"],
+                       "sell": min(r["sell"] or 0, r["qty"]), "sid": r["sid"], "take": picks.get(r["id"], 0)} for r in cands]
+        o["status"] = "missing" if not match else "ok" if o["already"] + o["take"] >= ln["qty"] else "short"
+        out.append(o)
+    known = {l["name"] for l in location_list()}
+    return {"to": to, "to_exists": to in known, "lines": out}
+
+
+# ---------------------------------------------------------------- sales and the listing queue
+def mark_sold(cid, n=1, source="page"):
+    """A copy sold: quantity and selling both drop by n (selling never below 0)."""
+    n = max(1, int(n or 1))
+    with write_lock:
+        c = db()
+        r = get_card(cid)
+        if not r:
+            raise LookupError("That card is gone.")
+        qty, sell = r["qty"] or 0, min(r["sell"] or 0, r["qty"] or 0)
+        if n > qty:
+            raise ValueError("Only %d copies of %s are in %s." % (qty, r["name"], r["loc"] or "no location"))
+        ns = max(0, sell - n)
+        add_log("sale", r, "qty", qty, qty - n, source=source,
+                msg="Sold %d%s" % (n, ", selling %d to %d" % (sell, ns) if sell != ns else ""))
+        c.execute("UPDATE cards SET qty=?, sell=?, updated_at=? WHERE id=?", (qty - n, ns, time.time(), cid))
+        trim_queue(cid)
+        c.commit()
+    return row_out(get_card(cid))
+
+
+def trim_queue(cid):
+    """Keep queued copies within a row's unlisted copies: newest entries shrink first."""
+    c = db()
+    r = c.execute("SELECT qty, sell FROM cards WHERE id=?", (cid,)).fetchone()
+    if not r:
+        return
+    room = max(0, (r["qty"] or 0) - min(r["sell"] or 0, r["qty"] or 0))
+    for q in c.execute("SELECT id, qty FROM queue WHERE card_id=? ORDER BY created_at, id", (cid,)).fetchall():
+        k = min(q["qty"], room)
+        room -= k
+        if k <= 0:
+            c.execute("DELETE FROM queue WHERE id=?", (q["id"],))
+        elif k != q["qty"]:
+            c.execute("UPDATE queue SET qty=? WHERE id=?", (k, q["id"]))
+
+
+QUEUE_SQL = ("SELECT q.id, q.card_id, q.qty, q.price, q.cond, q.note, q.created_at, c.name, c.loc, c.set_code, c.num, "
+             "c.finish, c.qty AS have, c.sell, c.sid, s.usd, s.usd_foil, s.usd_etched "
+             "FROM queue q JOIN cards c ON c.id=q.card_id LEFT JOIN scry s ON s.sid=c.sid ")
+
+
+def queue_out(r):
+    return {"id": r["id"], "card": r["card_id"], "qty": r["qty"], "price": r["price"], "cond": r["cond"] or "",
+            "note": r["note"] or "", "t": r["created_at"], "name": r["name"], "loc": r["loc"], "set": r["set_code"],
+            "num": r["num"], "fin": r["finish"], "have": r["have"], "sell": r["sell"], "sid": r["sid"],
+            "u": r["usd"], "f": r["usd_foil"], "e": r["usd_etched"]}
+
+
+def queue_list():
+    return [queue_out(r) for r in db().execute(QUEUE_SQL + "ORDER BY q.created_at, q.id")]
+
+
+def _unlisted_free(cid, skip_qid=None):
+    """Copies of a row that are neither listed nor already waiting in the queue."""
+    r = db().execute("SELECT qty, sell FROM cards WHERE id=?", (cid,)).fetchone()
+    if not r:
+        raise LookupError("That card is gone.")
+    queued = db().execute("SELECT COALESCE(SUM(qty),0) FROM queue WHERE card_id=? AND id IS NOT ?",
+                          (cid, skip_qid)).fetchone()[0]
+    return max(0, (r["qty"] or 0) - min(r["sell"] or 0, r["qty"] or 0) - queued)
+
+
+def queue_fields(o):
+    price = fnum(o.get("price"))
+    return {"price": None if price is None or price < 0 else round(price, 2),
+            "cond": str(o.get("cond") or "").strip()[:40], "note": str(o.get("note") or "").strip()[:200]}
+
+
+def queue_add(o, source="page"):
+    try:
+        cid, n = int(o.get("card")), int(o.get("qty") or 1)
+    except (TypeError, ValueError):
+        raise ValueError("Pick a card and how many copies to list.")
+    with write_lock:
+        c = db()
+        r = get_card(cid)
+        if not r:
+            raise LookupError("That card is gone.")
+        free = _unlisted_free(cid)
+        if n < 1 or n > free:
+            raise ValueError("%s in %s has %d copies that aren't listed or queued yet." %
+                             (r["name"], r["loc"] or "no location", free))
+        f = queue_fields(o)
+        qid = c.execute("INSERT INTO queue(card_id, qty, price, cond, note, created_at) VALUES(?,?,?,?,?,?)",
+                        (cid, n, f["price"], f["cond"], f["note"], time.time())).lastrowid
+        add_log("queue", r, source=source, msg="Queued %d to list on TCGplayer%s" % (n, " at $%.2f" % f["price"] if f["price"] is not None else ""))
+        c.commit()
+    return queue_out(c.execute(QUEUE_SQL + "WHERE q.id=?", (qid,)).fetchone())
+
+
+def queue_update(qid, o):
+    with write_lock:
+        c = db()
+        q = c.execute("SELECT * FROM queue WHERE id=?", (qid,)).fetchone()
+        if not q:
+            raise LookupError("That queue entry is gone.")
+        f = {k: q[k] for k in ("qty", "price", "cond", "note")}
+        f.update({k: v for k, v in queue_fields({**dict(q), **o}).items()})
+        if "qty" in o:
+            n = int(o.get("qty") or 0)
+            free = _unlisted_free(q["card_id"], skip_qid=qid)
+            if n < 1 or n > free:
+                raise ValueError("Pick 1 to %d copies." % free if free else "No unlisted copies are left for this card.")
+            f["qty"] = n
+        c.execute("UPDATE queue SET qty=?, price=?, cond=?, note=? WHERE id=?", (f["qty"], f["price"], f["cond"], f["note"], qid))
+        c.commit()
+    return queue_out(c.execute(QUEUE_SQL + "WHERE q.id=?", (qid,)).fetchone())
+
+
+def queue_remove(qid, listed=False, source="page"):
+    """Take an entry off the queue. With listed=True it was put up on TCGplayer: selling goes up by its
+    copies (capped at quantity), and its price and condition fill the TCGplayer fields when given."""
+    with write_lock:
+        c = db()
+        q = c.execute("SELECT * FROM queue WHERE id=?", (qid,)).fetchone()
+        if not q:
+            raise LookupError("That queue entry is gone.")
+        r = get_card(q["card_id"])
+        if listed:
+            qty, sell = r["qty"] or 0, min(r["sell"] or 0, r["qty"] or 0)
+            ns = min(qty, sell + q["qty"])
+            sets, vals = ["sell=?"], [ns]
+            add_log("field", r, "sell", r["sell"] or 0, ns, source=source, msg="Listed on TCGplayer from the queue")
+            if q["price"] is not None and q["price"] != r["tcg_price"]:
+                sets.append("tcg_price=?"); vals.append(q["price"])
+                add_log("field", r, "tp", r["tcg_price"] if r["tcg_price"] is not None else "", q["price"], source=source)
+            if q["cond"] and q["cond"] != (r["tcg_cond"] or ""):
+                sets.append("tcg_cond=?"); vals.append(q["cond"])
+                add_log("field", r, "tc", r["tcg_cond"] or "", q["cond"], source=source)
+            c.execute("UPDATE cards SET %s, updated_at=? WHERE id=?" % ",".join(sets), vals + [time.time(), r["id"]])
+        else:
+            add_log("queue", r, source=source, msg="Took %d off the listing queue" % q["qty"])
+        c.execute("DELETE FROM queue WHERE id=?", (qid,))
+        c.commit()
+    return row_out(get_card(r["id"]))
+
+
 # ---------------------------------------------------------------- Scryfall
 api_lock = threading.Lock()
 _last_api = [0.0]
@@ -404,6 +820,72 @@ def scheduler():
         time.sleep(600)
 
 
+# ---------------------------------------------------------------- card name suggestions (Add card)
+_ac_cache, _ac_lock = {}, threading.Lock()
+AC_TTL = 7 * 24 * 3600
+
+
+def _cached(key, fn):
+    now = time.time()
+    with _ac_lock:
+        hit = _ac_cache.get(key)
+        if hit and now - hit[0] < AC_TTL:
+            return hit[1]
+    val = fn()
+    with _ac_lock:
+        if len(_ac_cache) > 2000:
+            _ac_cache.clear()
+        _ac_cache[key] = (now, val)
+    return val
+
+
+def scry_autocomplete(q):
+    q = re.sub(r"\s+", " ", str(q or "")).strip()[:80]
+    if len(q) < 2:
+        return []
+    # names in the collection first, then Scryfall's suggestions
+    like = q.replace("%", "").replace("_", "")
+    mine = [r[0] for r in db().execute("SELECT DISTINCT name FROM cards WHERE name LIKE ? OR name LIKE ? "
+                                       "ORDER BY name COLLATE NOCASE LIMIT 8", (like + "%", "% " + like + "%"))]
+    try:
+        theirs = _cached("ac:" + q.lower(), lambda: (scry_call("/cards/autocomplete?q=" + quote(q)) or {}).get("data") or [])
+    except Exception as e:  # offline: still offer names already in the collection
+        log.info("autocomplete: %s", e)
+        theirs = []
+    seen, out = set(), []
+    for n in mine + theirs:
+        if n.lower() not in seen:
+            seen.add(n.lower())
+            out.append(n)
+    return out[:20]
+
+
+def scry_prints(name):
+    name = str(name or "").strip()[:150]
+    if not name:
+        return []
+
+    def fetch():
+        res = scry_call("/cards/search?unique=prints&order=released&dir=desc&include_extras=true&q=" +
+                        quote('!"%s"' % name.replace('"', ""))) or {}
+        cards = res.get("data") or []
+        with write_lock:
+            for card in cards:
+                save_scry(card)
+            db().commit()
+        out = []
+        for d in cards:
+            iu = d.get("image_uris") or ((d.get("card_faces") or [{}])[0].get("image_uris") or {})
+            out.append({"sid": d.get("id"), "name": d.get("name"), "set": (d.get("set") or "").lower(),
+                        "set_name": d.get("set_name") or "", "num": str(d.get("collector_number") or ""),
+                        "rar": d.get("rarity") or "", "type": d.get("type_line") or "",
+                        "col": ",".join(d.get("colors") or (d.get("card_faces") or [{}])[0].get("colors") or []),
+                        "cmc": d.get("cmc"), "finishes": d.get("finishes") or ["nonfoil"],
+                        "released": d.get("released_at") or "", "img": bool(iu.get("small"))})
+        return out
+    return _cached("pr:" + name.lower(), fetch)
+
+
 def image_path(sid, size):
     return os.path.join(IMG_DIR, size, sid + ".jpg")
 
@@ -512,7 +994,20 @@ class H(BaseHTTPRequestHandler):
                 return self.static(p[len("/static/"):])
             if p == "/api/cards":
                 rows = [row_out(r) for r in db().execute(CARD_SQL + "ORDER BY c.name COLLATE NOCASE, c.id")]
-                return self.send(200, {"rows": rows, "fields": fields(), **self.meta()})
+                return self.send(200, {"rows": rows, "fields": fields(), "locations": saved_locations(),
+                                       "queue": queue_list(), **self.meta()})
+            if p == "/api/locations":
+                return self.send(200, {"locations": location_list()})
+            if p == "/api/queue":
+                return self.send(200, {"queue": queue_list()})
+            if p == "/api/scry/autocomplete":
+                return self.send(200, {"names": scry_autocomplete(q.get("q"))})
+            if p == "/api/scry/prints":
+                try:
+                    return self.send(200, {"prints": scry_prints(q.get("name"))})
+                except Exception as e:
+                    log.info("prints: %s", e)
+                    return self.err(502, "Scryfall couldn't be reached, so printings can't be listed right now.")
             if p == "/api/meta":
                 return self.send(200, {"fields": fields(), **self.meta()})
             if p == "/api/log":
@@ -636,6 +1131,7 @@ class H(BaseHTTPRequestHandler):
                 r = {k: coerce(k, o.get(k)) for k in COLS}
                 if not r["name"]:
                     return self.err(400, "A card needs a name.")
+                r["sell"] = min(r["sell"], r["qty"])  # selling can't be more than you own
                 fl = {f["key"]: f for f in fields()}
                 r["x"] = {k: coerce_x(fl[k]["type"], v) for k, v in (o.get("x") or {}).items() if k in fl}
                 with write_lock:
@@ -674,7 +1170,35 @@ class H(BaseHTTPRequestHandler):
             if p == "/api/prices/refresh":
                 started = refresh_prices()
                 return self.send(200, {"started": started, **job})
+            if p == "/api/locations":
+                name = create_location(self.jbody().get("name"))
+                return self.send(200, {"name": name, "locations": location_list()})
+            if p == "/api/locations/rename":
+                o = self.jbody()
+                res = rename_location(o.get("from") or "", o.get("to"))
+                return self.send(200, {**res, "locations": location_list()})
+            if p == "/api/locations/delete":
+                delete_location(self.jbody().get("name") or "")
+                return self.send(200, {"locations": location_list()})
+            if p == "/api/move":
+                o = self.jbody()
+                src = o.get("source") if o.get("source") in ("page", "decklist", "bulk move", "api") else "page"
+                return self.send(200, move_copies(o.get("moves"), o.get("to"), source=src,
+                                                  note=str(o.get("note") or "")[:200] or None))
+            if p == "/api/decklist/preview":
+                o = self.jbody()
+                return self.send(200, decklist_preview(o.get("text") or "", o.get("to")))
+            m = re.match(r"^/api/cards/(\d+)/sold$", p)
+            if m:
+                return self.send(200, mark_sold(int(m.group(1)), (self.jbody() or {}).get("qty") or 1))
+            if p == "/api/queue":
+                return self.send(200, queue_add(self.jbody()))
+            m = re.match(r"^/api/queue/(\d+)/listed$", p)
+            if m:
+                return self.send(200, {"card": queue_remove(int(m.group(1)), listed=True)})
             return self.err(404, "not found")
+        except LookupError as e:
+            return self.err(404, str(e))
         except ValueError as e:
             return self.err(400, str(e))
         except Exception as e:
@@ -685,6 +1209,14 @@ class H(BaseHTTPRequestHandler):
         if not self.authed():
             return
         p = urlparse(self.path).path
+        mq = re.match(r"^/api/queue/(\d+)$", p)
+        if mq:
+            try:
+                return self.send(200, queue_update(int(mq.group(1)), self.jbody()))
+            except LookupError as e:
+                return self.err(404, str(e))
+            except ValueError as e:
+                return self.err(400, str(e))
         m = re.match(r"^/api/cards/(\d+)$", p)
         if not m:
             return self.err(404, "not found")
@@ -694,6 +1226,11 @@ class H(BaseHTTPRequestHandler):
                 r = get_card(int(m.group(1)))
                 if not r:
                     return self.err(404, "That card is gone.")
+                if "qty" in o or "sell" in o:  # selling can't be more than you own
+                    fq = coerce("qty", o["qty"]) if "qty" in o else (r["qty"] or 0)
+                    fs = coerce("sell", o["sell"]) if "sell" in o else (r["sell"] or 0)
+                    if fs > fq:
+                        o["sell"] = fq
                 sets, vals = [], []
                 for k, v in o.items():
                     if k in COLS:
@@ -716,6 +1253,7 @@ class H(BaseHTTPRequestHandler):
                     vals.append(json.dumps(x))
                 if sets:
                     db().execute("UPDATE cards SET %s, updated_at=? WHERE id=?" % ",".join(sets), vals + [time.time(), r["id"]])
+                    trim_queue(r["id"])
                     db().commit()
             return self.send(200, row_out(get_card(r["id"])))
         except Exception as e:
@@ -737,6 +1275,12 @@ class H(BaseHTTPRequestHandler):
                     db().execute("DELETE FROM cards WHERE id=?", (r["id"],))
                     db().commit()
                 return self.send(200, {"ok": True})
+            m = re.match(r"^/api/queue/(\d+)$", p)
+            if m:
+                try:
+                    return self.send(200, {"card": queue_remove(int(m.group(1)))})
+                except LookupError as e:
+                    return self.err(404, str(e))
             m = re.match(r"^/api/fields/([A-Za-z0-9_]+)$", p)
             if m:
                 with write_lock:
