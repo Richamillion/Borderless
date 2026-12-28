@@ -1,0 +1,24 @@
+# Borderless: one container, data in a bind-mounted folder.
+# Set IMAGE in .env to your own ghcr.io image (see README).
+services:
+  borderless:
+    # Prebuilt image from GitHub (built by .github/workflows/image.yml).
+    image: ${IMAGE:?Set IMAGE in .env, e.g. ghcr.io/your-github-user/borderless:latest}
+    # To build on the server instead, comment out the image line above and use:
+    # build:
+    #   context: .
+    container_name: borderless
+    restart: unless-stopped
+    # Unraid's usual owner for appdata files is nobody:users (99:100).
+    user: "${PUID:-99}:${PGID:-100}"
+    ports:
+      - "${HOST_PORT:-8088}:8080"
+    environment:
+      TZ: ${TZ:-Etc/UTC}
+      # Hours between automatic Scryfall price updates (0 turns it off).
+      PRICE_REFRESH_HOURS: ${PRICE_REFRESH_HOURS:-24}
+      # Optional sign-in for the site. Leave both empty for none.
+      AUTH_USER: ${AUTH_USER:-}
+      AUTH_PASSWORD: ${AUTH_PASSWORD:-}
+    volumes:
+      - ${APPDATA:-/mnt/user/appdata/borderless/data}:/data

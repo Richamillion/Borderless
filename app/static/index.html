@@ -1,0 +1,138 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Borderless</title>
+<meta name="description" content="A private card collection manager for a Magic: The Gathering inventory. Search and filter thousands of cards by name, set, location, finish and whether they are listed for sale, edit quantities and locations inline, add custom fields, and review a change log. Works like a personal inventory database or a TCGplayer-style seller stock sheet, with export to CSV and JSON.">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#f4f7fb,#0b1726);--card:light-dark(#fff,#12233a);--ink:light-dark(#10223a,#e8eef6);--mut:light-dark(#5a6b82,#9db0c8);--line:light-dark(#d9e2ee,#24384f);--band:#10223a;--sky:#4fb3e8;--acc:#ff7a1a;--ok:light-dark(#1f7a4d,#5fd39a);--bad:light-dark(#b3261e,#ff8a80)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 Inter,system-ui,sans-serif;overflow-x:clip}
+h1,h2,h3{font-family:Outfit,Inter,sans-serif;line-height:1.05;margin:0}
+button,input,select,textarea{font:inherit;color:inherit}
+button{cursor:pointer;border:1px solid var(--line);background:var(--card);border-radius:8px;padding:9px 14px;min-height:44px}
+button.pri{background:var(--acc);border-color:var(--acc);color:#fff;font-weight:600}
+button.ghost{background:transparent}
+button:focus-visible,input:focus-visible,select:focus-visible,a:focus-visible{outline:3px solid var(--sky);outline-offset:2px}
+input,select,textarea{border:1px solid var(--line);background:var(--card);border-radius:8px;padding:9px 10px;min-height:44px;font-size:16px}
+a{color:var(--sky)}
+.scroll{overflow-x:auto}
+header{background:var(--band);color:#fff;padding:20px 16px 22px}
+.wrap{max-width:1240px;margin:0 auto;padding:0 16px}
+header .wrap{padding:0}
+.top{display:flex;flex-wrap:wrap;gap:12px;align-items:end;justify-content:space-between}
+header h1{font-size:clamp(30px,5vw,46px);font-weight:700}
+header p{margin:6px 0 0;color:#b9cbe0;font-size:15px}
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin-top:18px}
+.stat{background:#17304d;border-radius:12px;padding:12px 14px}
+.stat b{display:block;font-family:Outfit,sans-serif;font-size:30px;font-weight:600;line-height:1.1}
+.stat span{color:#b9cbe0;font-size:14px}
+.stat.hot b{color:var(--acc)}
+.acts{display:flex;flex-wrap:wrap;gap:8px}
+header button{background:#17304d;border-color:#2b4a6d;color:#fff}
+header button.pri{background:var(--acc);border-color:var(--acc)}
+nav.tabs{display:flex;gap:4px;margin-top:16px}
+nav.tabs button{background:transparent;border:0;border-bottom:3px solid transparent;border-radius:0;color:#b9cbe0;padding:8px 12px}
+nav.tabs button[aria-selected=true]{color:#fff;border-bottom-color:var(--acc);font-weight:600}
+.bar{display:flex;flex-wrap:wrap;gap:8px;padding:14px 0;align-items:center}
+.bar input[type=search]{flex:1 1 260px}
+.bar select{flex:0 1 auto;max-width:200px}
+.note{color:var(--mut);font-size:14px}
+table{width:100%;border-collapse:collapse;background:var(--card);border-radius:12px;overflow:hidden}
+th,td{text-align:left;padding:8px 10px;border-bottom:1px solid var(--line);vertical-align:middle}
+th{font-size:13px;color:var(--mut);font-weight:600;white-space:nowrap}
+td.num,th.num{text-align:right}
+tr.r:hover{background:light-dark(#eef4fb,#162b45)}
+td .nm{font-weight:600;background:none;border:0;padding:0;min-height:0;text-align:left;color:var(--ink);text-decoration:underline;text-decoration-color:var(--line);text-underline-offset:3px}
+td .sub{display:block;color:var(--mut);font-size:13px}
+td input{min-height:36px;padding:5px 8px;width:100%}
+td input.q{width:72px;text-align:right}
+td input.loc{min-width:130px}
+.thumb{width:46px;height:64px;border-radius:4px;object-fit:cover;display:block;background:var(--line)}
+.pill{display:inline-block;font-size:12px;padding:2px 8px;border-radius:99px;background:light-dark(#e6eef8,#1d3553);color:var(--ink);white-space:nowrap}
+.pill.foil{background:linear-gradient(90deg,#ffd6a5,#caffbf,#9bf6ff,#bdb2ff);color:#10223a}
+.pill.sell{background:var(--acc);color:#fff}
+.more{display:flex;justify-content:center;padding:16px}
+.empty{background:var(--card);border:1px dashed var(--line);border-radius:12px;padding:28px;text-align:center;margin:20px 0}
+.empty h2{font-size:28px;margin-bottom:8px}
+.ov{position:fixed;inset:0;background:rgba(5,12,22,.55);display:none;align-items:flex-start;justify-content:center;padding:24px 12px;overflow:auto;z-index:20}
+.ov.on{display:flex}
+.dlg{background:var(--card);color:var(--ink);border-radius:14px;width:min(640px,100%);padding:20px;box-shadow:0 20px 60px rgba(0,0,0,.35)}
+.dlg h2{font-size:26px;margin-bottom:12px}
+.form{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,180px),1fr));gap:10px}
+.form label{display:flex;flex-direction:column;gap:4px;font-size:13px;color:var(--mut)}
+.form label input,.form label select{color:var(--ink)}
+.row{display:flex;flex-wrap:wrap;gap:8px;justify-content:flex-end;margin-top:16px}
+.detail{display:grid;grid-template-columns:minmax(0,180px) minmax(0,1fr);gap:16px}
+.detail img{width:100%;border-radius:10px}
+.ph{aspect-ratio:63/88;border-radius:10px;background:linear-gradient(160deg,#17304d,#10223a);color:#b9cbe0;display:flex;align-items:center;justify-content:center;text-align:center;padding:10px;font-size:13px}
+.toast{position:fixed;bottom:16px;left:50%;transform:translateX(-50%);background:var(--band);color:#fff;padding:10px 16px;border-radius:10px;z-index:30;display:none;max-width:92vw}
+.toast.on{display:block}
+.save{font-size:13px;color:#b9cbe0}
+.log td{font-size:14px}
+.chg{color:var(--mut)}
+.chg b{color:var(--ink);font-weight:600}
+.fl{display:flex;flex-direction:column;gap:6px;margin:10px 0}
+.fl div{display:flex;justify-content:space-between;align-items:center;gap:8px;border:1px solid var(--line);border-radius:8px;padding:6px 10px}
+@media(max-width:600px){table{font-size:13px}.scroll .name{position:sticky;inset-inline-start:0;width:42vw;background:var(--card);z-index:1}.detail{grid-template-columns:1fr}.detail .ph,.detail img{max-width:200px}}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+</head>
+<body>
+<header>
+ <div class="wrap">
+  <div class="top">
+   <div>
+    <h1>Borderless</h1>
+    <p id="sub">Loading your collection…</p>
+   </div>
+   <div class="acts">
+    <button id="bAdd" class="pri" hidden>Add card</button>
+    <button id="bField" hidden>Add field</button>
+    <button id="bSync" hidden>Import or sync CSV</button>
+    <button id="bPrices" hidden>Update prices</button>
+    <button id="bExport" hidden>Export</button>
+   </div>
+  </div>
+  <div class="stats" id="stats"></div>
+  <nav class="tabs" role="tablist">
+   <button role="tab" id="tCards" aria-selected="true">Cards</button>
+   <button role="tab" id="tLog" aria-selected="false">Change log</button>
+   <span class="save" id="saveSt" style="margin-left:auto;align-self:center"></span>
+  </nav>
+ </div>
+</header>
+
+<main class="wrap">
+ <section id="vCards">
+  <div class="bar">
+   <input type="search" id="q" placeholder="Search name, type, set or location" aria-label="Search">
+   <select id="fLoc" aria-label="Location"></select>
+   <select id="fSet" aria-label="Set"></select>
+   <select id="fFin" aria-label="Finish"><option value="">Any finish</option><option value="normal">Normal</option><option value="foil">Foil</option><option value="etched">Etched</option></select>
+   <select id="fSell" aria-label="Selling"><option value="">Selling or not</option><option value="y">Selling on TCGplayer</option><option value="n">Not selling</option></select>
+   <select id="fRar" aria-label="Rarity"><option value="">Any rarity</option><option>common</option><option>uncommon</option><option>rare</option><option>mythic</option><option>special</option></select>
+   <select id="sort" aria-label="Sort"><option value="name">Name A to Z</option><option value="set">Set</option><option value="loc">Location</option><option value="val">Value, high first</option><option value="price">Price, high first</option><option value="qty">Quantity, high first</option><option value="sell">Selling, high first</option></select>
+   <span class="note" id="count"></span>
+  </div>
+  <div id="cardsBody"></div>
+ </section>
+ <section id="vLog" hidden>
+  <div class="bar">
+   <input type="search" id="lq" placeholder="Search the log by card, field or value" aria-label="Search log">
+   <select id="lType" aria-label="Change type"><option value="">All changes</option><option value="sell">Selling</option><option value="loc">Location</option><option value="qty">Quantity</option><option value="add">Added</option><option value="del">Removed</option><option value="field">Other fields</option><option value="sync">Imports and syncs</option><option value="schema">Field list changes</option></select>
+   <span class="note" id="lcount"></span>
+  </div>
+  <div id="logBody"></div>
+ </section>
+</main>
+<input type="file" id="fileIn" accept=".csv,.json,text/csv,application/json" hidden>
+
+<div class="ov" id="ov"><div class="dlg" id="dlg" role="dialog" aria-modal="true"></div></div>
+<div class="toast" id="toast" role="status"></div>
+
+<script src="/static/app.js"></script>
+</body>
+</html>

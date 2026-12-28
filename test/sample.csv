@@ -1,0 +1,8 @@
+Location,Name,Set code,Collector number,Finish,Quantity,Scryfall ID,Colors,CMC,Type,Rarity,Listed on TCGplayer (qty),Not listed (qty),TCGplayer listing,TCGplayer condition,TCGplayer price,TCGplayer sold,Check
+Binder A,Lightning Bolt,m10,146,normal,2,11111111-1111-4111-8111-111111111111,R,1,Instant,common,1,1,Lightning Bolt [M10],Near Mint,1.00,,
+Binder A,Lightning Bolt,m10,146,foil,1,11111111-1111-4111-8111-111111111111,R,1,Instant,common,0,1,,,,,
+Box 1,Counterspell,mh2,267,normal,3,22222222-2222-4222-8222-222222222222,U,2,Instant,uncommon,0,3,,,,,
+Box 1,"Fire // Ice",mh2,290,normal,1,33333333-3333-4333-8333-333333333333,"R,U",2,Instant,uncommon,0,1,,,,,
+Box 2,Sol Ring,c21,263,normal,4,44444444-4444-4444-8444-444444444444,,1,Artifact,uncommon,2,2,Sol Ring [C21],Near Mint,1.50,,
+Box 2,Sol Ring,c21,263,normal,1,44444444-4444-4444-8444-444444444444,,1,Artifact,uncommon,0,1,,,,,
+Unsorted,Example Card Without ID,zzz,999,normal,1,,,,,,0,1,,,,,

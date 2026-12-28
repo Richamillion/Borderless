@@ -1,0 +1,10 @@
+# Local settings and secrets
+.env
+# Data (database, picture cache, imports) lives outside the repo
+data/
+*.db
+*.db-shm
+*.db-wal
+# Python
+__pycache__/
+*.pyc
