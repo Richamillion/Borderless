@@ -8,6 +8,8 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 COPY app/ /app/
+# The GPL-3.0 license text travels with the image
+COPY LICENSE /app/LICENSE
 # Owned by nobody:users (99:100), the usual Unraid appdata owner, instead of open to everyone
 RUN mkdir -p /data && chown 99:100 /data && chmod 0750 /data
 USER 99:100
