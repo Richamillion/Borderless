@@ -21,6 +21,7 @@ Everything it stores sits in one folder, so backing up or moving it is copying t
 
 GitHub builds the image on every change to `main` and keeps it as a private package at
 `ghcr.io/<your-github-user>/borderless`. The server only pulls it; nothing is built there.
+`latest` is always the last version that passed a test on the server (see [Updating](#updating)).
 
 Folders used:
 
@@ -82,7 +83,7 @@ To build on the server instead of pulling (for example while trying a change bef
 
 | Setting | Default | Meaning |
 |---|---|---|
-| `IMAGE` | none, required | Your image, e.g. `ghcr.io/<your-github-user>/borderless:latest`; pin a version tag to hold updates |
+| `IMAGE` | none, required | Your image, e.g. `ghcr.io/<your-github-user>/borderless:latest` (the last tested version); use a version tag to test a new build or hold at one |
 | `APPDATA` | `/mnt/user/appdata/borderless/data` | Where the data lives |
 | `HOST_PORT` | `8088` | Port on the server |
 | `TZ` | `Etc/UTC` | Time zone for the change log export |
@@ -95,16 +96,21 @@ Keep it on your home network. Don't forward its port to the internet; use your V
 
 ## Updating
 
-Every push to `main` builds a new image on GitHub (Actions tab shows progress). Then on the server:
+Releases go through a test on the server before anyone else gets them:
 
-```sh
-cd /mnt/user/appdata/borderless/app
-docker compose pull && docker compose up -d
-```
+1. **Build:** every push to `main` builds a new image on GitHub (Actions tab shows progress) and gives it a version, for example `2026.12.29.14` (year, month, day, then the build number). It goes to `ghcr.io/<your-github-user>/borderless:<version>` only. `latest` doesn't move, and nothing goes to Docker Hub yet.
+2. **Test:** on the server, set `IMAGE=ghcr.io/<your-github-user>/borderless:<version>` in `.env`, then:
+   ```sh
+   cd /mnt/user/appdata/borderless/app
+   docker compose pull && docker compose up -d
+   ```
+3. **Promote:** if it works, run **Actions > Promote image > Run workflow** with that version. It points `latest` at that same image on GHCR and copies it to Docker Hub as the version and as `latest`. Nothing is rebuilt, so what ships is exactly what you tested. Then set `IMAGE` back to `:latest`.
 
-(or Compose Pull, then Compose Up, in Compose Manager). The database upgrades itself on start, and your data is never inside the image.
+If the new version doesn't work, set `IMAGE` back to `:latest` and `docker compose up -d`: `latest` is still the last version that passed.
 
-To hold at a known version, tag a release in git (`git tag v1.0.0 && git push --tags`), which publishes `ghcr.io/<your-github-user>/borderless:1.0.0`, and set `IMAGE=ghcr.io/<your-github-user>/borderless:1.0.0` in `.env`.
+The database upgrades itself on start, and your data is never inside the image.
+
+A git tag such as `v1.0.0` builds version `1.0.0` the same way, and it still needs promoting.
 
 ## Backups
 
