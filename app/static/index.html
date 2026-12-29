@@ -4,6 +4,9 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Borderless</title>
+<link rel="icon" type="image/png" sizes="32x32" href="/static/logo-32.png">
+<link rel="icon" type="image/png" sizes="64x64" href="/static/logo-64.png">
+<link rel="apple-touch-icon" href="/static/logo-192.png">
 <meta name="description" content="A private card collection manager for a Magic: The Gathering inventory. Search and filter thousands of cards by name, set, location, finish and whether they are listed for sale, edit quantities and locations inline, add custom fields, and review a change log. Works like a personal inventory database or a TCGplayer-style seller stock sheet, with export to CSV and JSON.">
 <style>
 :root{color-scheme:light dark;--bg:light-dark(#f4f7fb,#0b1726);--card:light-dark(#fff,#12233a);--ink:light-dark(#10223a,#e8eef6);--mut:light-dark(#5a6b82,#9db0c8);--line:light-dark(#d9e2ee,#24384f);--band:#10223a;--sky:#4fb3e8;--acc:#ff7a1a;--ok:light-dark(#1f7a4d,#5fd39a);--bad:light-dark(#b3261e,#ff8a80)}
@@ -24,6 +27,8 @@ header{background:var(--band);color:#fff;padding:20px 16px 22px}
 header .wrap{padding:0}
 .top{display:flex;flex-wrap:wrap;gap:12px;align-items:end;justify-content:space-between}
 header h1{font-size:clamp(30px,5vw,46px);font-weight:700}
+.brand{display:flex;align-items:center;gap:14px}
+.brand img{width:clamp(44px,7vw,64px);height:auto;flex:none}
 header p{margin:6px 0 0;color:#b9cbe0;font-size:15px}
 .stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin-top:18px}
 .stat{background:#17304d;border-radius:12px;padding:12px 14px}
@@ -100,9 +105,12 @@ textarea{border:1px solid var(--line);background:var(--card);border-radius:8px;p
 <header>
  <div class="wrap">
   <div class="top">
-   <div>
-    <h1>Borderless</h1>
-    <p id="sub">Loading your collection…</p>
+   <div class="brand">
+    <img src="/static/logo-192.png" alt="" width="64" height="64">
+    <div>
+     <h1>Borderless</h1>
+     <p id="sub">Loading your collection…</p>
+    </div>
    </div>
    <div class="acts">
     <button id="bAdd" class="pri" hidden>Add card</button>
