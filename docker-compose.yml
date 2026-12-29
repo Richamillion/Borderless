@@ -11,6 +11,11 @@ services:
     restart: unless-stopped
     # Unraid's usual owner for appdata files is nobody:users (99:100).
     user: "${PUID:-99}:${PGID:-100}"
+    # No extra Linux capabilities and no privilege escalation; the app needs neither.
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
     ports:
       - "${HOST_PORT:-8088}:8080"
     environment:
