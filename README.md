@@ -65,4 +65,6 @@ The data folder has to be writable by the user the container runs as. To import 
 
 Keep it on your home network or behind a VPN; don't expose it to the internet.
 
-Made by [Richamillion](https://github.com/Richamillion).
+## License
+
+Copyright (C) 2026 [Richamillion](https://github.com/Richamillion). Licensed under the [GNU General Public License v3.0](LICENSE): you can use, share and change it, as long as you keep this credit and share your changes under the same license.

@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Borderless - Copyright (C) 2026 Richamillion (https://github.com/Richamillion)
+# Licensed under the GNU General Public License v3.0. Keep this notice when you share or change this file.
 """Borderless: card collection server. Python standard library only (no pip packages), so
 updates of the base image are unlikely to break it. Data lives in DATA_DIR."""
 import base64, csv, gzip, hmac, io, json, logging, os, re, sqlite3, threading, time, unicodedata
