@@ -70,12 +70,28 @@ td input.loc{min-width:130px}
 .ph{aspect-ratio:63/88;border-radius:10px;background:linear-gradient(160deg,#17304d,#10223a);color:#b9cbe0;display:flex;align-items:center;justify-content:center;text-align:center;padding:10px;font-size:13px}
 .toast{position:fixed;bottom:16px;left:50%;transform:translateX(-50%);background:var(--band);color:#fff;padding:10px 16px;border-radius:10px;z-index:30;display:none;max-width:92vw}
 .toast.on{display:block}
-.save{font-size:13px;color:#b9cbe0}
+.save{font-size:13px;color:#b9cbe0;white-space:nowrap;padding-left:8px}
 .log td{font-size:14px}
 .chg{color:var(--mut)}
 .chg b{color:var(--ink);font-weight:600}
 .fl{display:flex;flex-direction:column;gap:6px;margin:10px 0}
 .fl div{display:flex;justify-content:space-between;align-items:center;gap:8px;border:1px solid var(--line);border-radius:8px;padding:6px 10px}
+.ck{width:36px}.ck input{width:22px;min-height:22px}
+td.acts2{white-space:nowrap}
+button.sm{min-height:34px;padding:4px 10px;font-size:14px}
+.selbar{position:sticky;top:0;z-index:5;display:flex;flex-wrap:wrap;gap:8px;align-items:center;background:var(--card);border:1px solid var(--acc);border-radius:12px;padding:10px 12px;margin-bottom:10px}
+.selbar input{flex:1 1 200px}
+.selbar[hidden]{display:none}
+nav.tabs{overflow-x:auto}nav.tabs button{white-space:nowrap;flex:0 0 auto}
+.dl{display:flex;flex-direction:column;gap:8px;margin:12px 0;max-height:55vh;overflow:auto}
+.dl .ln{border:1px solid var(--line);border-radius:10px;padding:8px 10px}
+.dl .lh{display:flex;flex-wrap:wrap;gap:6px;align-items:center;justify-content:space-between}
+.dl .cand{display:flex;gap:8px;align-items:center;justify-content:space-between;padding:4px 0;border-top:1px dashed var(--line);font-size:14px}
+.dl .cand input{width:70px;min-height:34px;padding:4px 6px;text-align:right}
+.pill.ok{background:light-dark(#d8f3e4,#1c4a33)}.pill.bad{background:light-dark(#fbe0dd,#4d2020)}.pill.warn{background:light-dark(#fff0d6,#4d3a16)}
+.warn{color:var(--bad);font-size:13px}
+textarea{border:1px solid var(--line);background:var(--card);border-radius:8px;padding:9px 10px;font-size:15px;width:100%;min-height:180px;font-family:ui-monospace,monospace}
+.pv{display:flex;gap:10px;align-items:center}.pv img{width:60px;border-radius:4px}
 @media(max-width:600px){table{font-size:13px}.scroll .name{position:sticky;inset-inline-start:0;width:42vw;background:var(--card);z-index:1}.detail{grid-template-columns:1fr}.detail .ph,.detail img{max-width:200px}}
 @media(prefers-reduced-motion:reduce){*{transition:none!important}}
 </style>
@@ -99,6 +115,8 @@ td input.loc{min-width:130px}
   <div class="stats" id="stats"></div>
   <nav class="tabs" role="tablist">
    <button role="tab" id="tCards" aria-selected="true">Cards</button>
+   <button role="tab" id="tLocs" aria-selected="false">Locations</button>
+   <button role="tab" id="tQueue" aria-selected="false">To list</button>
    <button role="tab" id="tLog" aria-selected="false">Change log</button>
    <span class="save" id="saveSt" style="margin-left:auto;align-self:center"></span>
   </nav>
@@ -117,17 +135,35 @@ td input.loc{min-width:130px}
    <select id="sort" aria-label="Sort"><option value="name">Name A to Z</option><option value="set">Set</option><option value="loc">Location</option><option value="val">Value, high first</option><option value="price">Price, high first</option><option value="qty">Quantity, high first</option><option value="sell">Selling, high first</option></select>
    <span class="note" id="count"></span>
   </div>
+  <div class="selbar" id="selBar" hidden></div>
   <div id="cardsBody"></div>
+ </section>
+ <section id="vLocs" hidden>
+  <div class="bar">
+   <input type="search" id="locq" placeholder="Find a location" aria-label="Find a location">
+   <input id="newLoc" maxlength="120" placeholder="New location name" aria-label="New location name" style="flex:0 1 220px">
+   <button id="bNewLoc">Add location</button>
+   <button class="pri" id="bDeck">Move cards from a decklist</button>
+  </div>
+  <div id="locsBody"></div>
+ </section>
+ <section id="vQueue" hidden>
+  <div class="bar">
+   <span class="note" style="flex:1 1 300px">Cards waiting to be listed on TCGplayer. Nothing here posts to TCGplayer: list them in the seller portal, then mark each one listed to raise its Selling count.</span>
+   <button id="bCopyQ">Copy as text</button>
+  </div>
+  <div id="queueBody"></div>
  </section>
  <section id="vLog" hidden>
   <div class="bar">
    <input type="search" id="lq" placeholder="Search the log by card, field or value" aria-label="Search log">
-   <select id="lType" aria-label="Change type"><option value="">All changes</option><option value="sell">Selling</option><option value="loc">Location</option><option value="qty">Quantity</option><option value="add">Added</option><option value="del">Removed</option><option value="field">Other fields</option><option value="sync">Imports and syncs</option><option value="schema">Field list changes</option></select>
+   <select id="lType" aria-label="Change type"><option value="">All changes</option><option value="sell">Selling</option><option value="loc">Location</option><option value="qty">Quantity</option><option value="add">Added</option><option value="del">Removed</option><option value="field">Other fields</option><option value="sale">Sales</option><option value="bulk">Moves, renames and merges</option><option value="queue">Listing queue</option><option value="sync">Imports and syncs</option><option value="schema">Field list changes</option></select>
    <span class="note" id="lcount"></span>
   </div>
   <div id="logBody"></div>
  </section>
 </main>
+<datalist id="allLocs"></datalist>
 <input type="file" id="fileIn" accept=".csv,.json,text/csv,application/json" hidden>
 
 <div class="ov" id="ov"><div class="dlg" id="dlg" role="dialog" aria-modal="true"></div></div>

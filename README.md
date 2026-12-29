@@ -4,7 +4,12 @@ A small self-hosted website for a Magic: The Gathering collection.
 
 - Search and filter by name, set, location, finish, rarity and whether a card is selling
 - Edit location, quantity and **Selling** (copies listed on TCGplayer) right in the table; open a card for every field
-- Add cards, remove cards, and add your own fields (text, number or yes/no) from the page
+- Add cards, remove cards, and add your own fields (text, number or yes/no) from the page. **Add card** suggests card names as you type and fills in the set, number, type, rarity and Scryfall ID from the printing you pick
+- **Locations** tab: every location with its rows, cards, selling count and value; add empty locations, rename them, or merge one into another
+- **Bulk move**: tick rows in the card table and move them to any location, new or existing
+- **Decklist move**: paste a decklist (Moxfield, Archidekt, MTG Arena or plain text) and move the matching cards into a deck location, after a preview of where each copy comes from
+- **Sold** button on each card (quantity and selling both drop by one), and Selling can't go above Quantity
+- **To list** queue: mark copies to list on TCGplayer, then mark them listed once they're up
 - Card pictures and market prices from Scryfall (TCGplayer-based USD), cached on disk and refreshed daily
 - A change log of every edit, added or removed card, selling change and import, searchable and per card
 - Import the collection CSV (first import, then sync later files), export cards as CSV or JSON, the change log as CSV, or the whole database
@@ -65,7 +70,12 @@ To build on the server instead of pulling (for example while trying a change bef
 
 - **Selling** is how many copies are listed on TCGplayer. Filter with "Selling on TCGplayer" to see only listed cards. The header shows copies selling and number of listings.
 - **Import or sync CSV** compares a new CSV with what's saved: it updates quantity, selling and TCGplayer details, adds new rows, and (only if you tick the box) removes rows that are no longer in the file. Custom fields, location moves and cards you added on the site are kept.
-- **Change log** tab: filter by Selling, Location, Quantity, Added, Removed, other fields, imports. Each card's details also have **Show history**.
+- **Locations** tab: **Rename or merge** changes a location's name on every card in it. Type the name of another location to merge the two (for example a lowercase duplicate into the right one). **Add location** makes an empty one ahead of time; an empty location can be removed.
+- **Bulk move**: tick the box on each row (the box in the header ticks every row that matches the filters), type or pick a location in the bar that appears, and press **Move**. Whole rows move.
+- **Move cards from a decklist** (Locations tab): paste a list and pick the deck's location. Lines like `1 Sol Ring`, `1x Sol Ring`, `1 Sol Ring (C21) 263 *F*` all work. Section headers are skipped, and so are cards under Maybeboard, Considering and Tokens. The preview shows, for each line, which rows the copies come from (you can change how many to take from each), copies already in that location, lines you're short on or don't own, and copies that are listed on TCGplayer. It prefers the printing and finish in the list and copies that aren't listed for sale. Taking part of a row splits it, and the listed copies stay behind unless you take more than the unlisted ones. Nothing changes until you press **Move**.
+- **Sold**: press it, then press again to confirm. Quantity and selling drop by one and the sale goes in the change log.
+- **List** adds copies of a card to the **To list** tab with a price, condition and note. Nothing posts to TCGplayer from here: list them in the seller portal, then press **Mark listed**, which raises Selling (and fills in the TCGplayer price and condition). **Copy as text** gives you the queue as a list to work from.
+- **Change log** tab: filter by Selling, Location, Quantity, Added, Removed, Sales, moves and renames, the listing queue, other fields, imports. Each card's details also have **Show history**.
 - **Export**: cards CSV (re-importable), cards JSON (full restore: importing it replaces everything), change log CSV, and the SQLite database file.
 
 ## Settings (`.env`)
@@ -109,6 +119,14 @@ To hold at a known version, tag a release in git (`git tag v1.0.0 && git push --
 | `POST /api/cards` / `DELETE /api/cards/{id}` | Add or remove a card |
 | `POST /api/import` (`?apply=1`, `&remove_gone=1`) | Preview or apply a CSV or JSON import |
 | `GET /api/log?q=&kind=&field=&card=` | Change log |
+| `GET /api/locations`, `POST /api/locations` `{"name"}` | List locations with counts, or add an empty one |
+| `POST /api/locations/rename` `{"from","to"}` | Rename a location (merges if `to` exists) |
+| `POST /api/locations/delete` `{"name"}` | Remove an empty location |
+| `POST /api/move` `{"to","moves":[{"id","qty"}]}` | Move copies (leave out `qty` for the whole row; part of a row splits it) |
+| `POST /api/decklist/preview` `{"text","to"}` | Read a decklist and suggest which rows to take, without saving |
+| `POST /api/cards/{id}/sold` `{"qty":1}` | Record a sale |
+| `GET/POST /api/queue`, `PATCH/DELETE /api/queue/{id}`, `POST /api/queue/{id}/listed` | The TCGplayer listing queue |
+| `GET /api/scry/autocomplete?q=`, `GET /api/scry/prints?name=` | Card name suggestions and printings (cached) |
 | `POST /api/prices/refresh`, `GET /api/prices/status` | Prices |
 | `GET /api/export/cards.csv`, `/cards.json`, `/log.csv`, `GET /api/backup` | Exports |
 | `GET /healthz` | Health check |
@@ -121,4 +139,4 @@ Every change through the API lands in the change log like a change on the page.
 - `app/static/`: the page
 - `Dockerfile`, `docker-compose.yml`, `.env.example`
 - `.github/workflows/image.yml`: builds and publishes the image to ghcr.io
-- `test/`: a small sample CSV and a fake Scryfall for testing without internet
+- `test/`: a small sample CSV and a fake Scryfall for testing without internet. To run the API checks: start `python3 test/mock_scryfall.py 18081`, then the server with `DATA_DIR` set to an empty folder holding `import/collection.csv` (a copy of `test/sample.csv`), `PORT=18080`, `SCRYFALL_API=http://127.0.0.1:18081` and `PRICE_REFRESH_HOURS=0`, and run `python3 test/api_test.py`
