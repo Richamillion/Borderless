@@ -74,7 +74,7 @@ To build on the server instead of pulling (for example while trying a change bef
 - **Bulk move**: tick the box on each row (the box in the header ticks every row that matches the filters), type or pick a location in the bar that appears, and press **Move**. Whole rows move.
 - **Move cards from a decklist** (Locations tab): paste a list and pick the deck's location. Lines like `1 Sol Ring`, `1x Sol Ring`, `1 Sol Ring (C21) 263 *F*` all work. Section headers are skipped, and so are cards under Maybeboard, Considering and Tokens. The preview shows, for each line, which rows the copies come from (you can change how many to take from each), copies already in that location, lines you're short on or don't own, and copies that are listed on TCGplayer. It prefers the printing and finish in the list and copies that aren't listed for sale. Taking part of a row splits it, and the listed copies stay behind unless you take more than the unlisted ones. Nothing changes until you press **Move**.
 - **Sold**: press it, then press again to confirm. Quantity and selling drop by one and the sale goes in the change log.
-- **List** adds copies of a card to the **To list** tab with a price, condition and note. Nothing posts to TCGplayer from here: list them in the seller portal, then press **Mark listed**, which raises Selling (and fills in the TCGplayer price and condition). **Copy as text** gives you the queue as a list to work from.
+- **List** adds copies of a card to the **To list** tab with a price, condition and note. Nothing posts to TCGplayer from here: list them in the seller portal, then press **Mark listed**, which raises Selling (and fills in the TCGplayer price and condition). **Copy as text** gives you the queue as a list to work from. To queue many at once, tick rows and press **Queue to list** in the selection bar, or press **Queue to list** on a location in the Locations tab. Pick all unlisted copies or 1 of each, the Scryfall market price or no price, and a condition. Copies already listed or queued are skipped. **Mark all listed** on the To list tab marks the whole queue listed once you've put it up, and **Clear queue** empties it.
 - **Change log** tab: filter by Selling, Location, Quantity, Added, Removed, Sales, moves and renames, the listing queue, other fields, imports. Each card's details also have **Show history**.
 - **Export**: cards CSV (re-importable), cards JSON (full restore: importing it replaces everything), change log CSV, and the SQLite database file.
 
@@ -126,6 +126,8 @@ To hold at a known version, tag a release in git (`git tag v1.0.0 && git push --
 | `POST /api/decklist/preview` `{"text","to"}` | Read a decklist and suggest which rows to take, without saving |
 | `POST /api/cards/{id}/sold` `{"qty":1}` | Record a sale |
 | `GET/POST /api/queue`, `PATCH/DELETE /api/queue/{id}`, `POST /api/queue/{id}/listed` | The TCGplayer listing queue |
+| `POST /api/queue/bulk` `{"cards":[ids]}` or `{"loc"}`, with `"qty":"all"` or `"1"`, `"price":"market"` or `"none"`, `"cond"` | Queue many rows at once |
+| `POST /api/queue/listed-all`, `POST /api/queue/clear` (optional `{"ids":[...]}`) | Mark the whole queue listed, or empty it |
 | `GET /api/scry/autocomplete?q=`, `GET /api/scry/prints?name=` | Card name suggestions and printings (cached) |
 | `POST /api/prices/refresh`, `GET /api/prices/status` | Prices |
 | `GET /api/export/cards.csv`, `/cards.json`, `/log.csv`, `GET /api/backup` | Exports |
