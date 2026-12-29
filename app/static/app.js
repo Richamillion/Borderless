@@ -214,7 +214,8 @@ function openExport(){
 function selBar(){
  const b=$('#selBar');if(!sel.size){b.hidden=true;b.innerHTML='';return}
  const copies=all.filter(r=>sel.has(r.id)).reduce((a,r)=>a+(r.qty||0),0);
- if(b.hidden||!$('#mvTo')){b.innerHTML='<b id="selN"></b><input id="mvTo" list="allLocs" maxlength="120" placeholder="Move to location (new or existing)" aria-label="Move to location"><button class="pri" id="bMv">Move</button><button id="bSelClr">Clear selection</button>';
+ if(b.hidden||!$('#mvTo')){b.innerHTML='<b id="selN"></b><input id="mvTo" list="allLocs" maxlength="120" placeholder="Move to location (new or existing)" aria-label="Move to location"><button class="pri" id="bMv">Move</button><button id="bSelQ">Queue to list</button><button id="bSelClr">Clear selection</button>';
+  $('#bSelQ').onclick=()=>openBulkList({cards:[...sel]},'The '+sel.size+' selected rows');
   $('#bSelClr').onclick=()=>{sel.clear();render()};
   $('#mvTo').onkeydown=e=>{if(e.key==='Enter')$('#bMv').click()};
   $('#bMv').onclick=async()=>{const to=$('#mvTo').value.trim();if(!to){toast('Type or pick a location to move to.');$('#mvTo').focus();return}
@@ -233,7 +234,7 @@ async function renderLocs(){
  if(!locData.length){$('#locsBody').innerHTML='<div class="empty"><p>No locations yet. Add one above, or type one in any card\'s Location box.</p></div>';return}
  $('#locsBody').innerHTML='<div class="scroll"><table><thead><tr><th>Location</th><th class="num">Rows</th><th class="num">Cards</th><th class="num">Selling</th><th class="num">Value</th><th></th></tr></thead><tbody>'+
   v.map(l=>'<tr data-loc="'+esc(l.name)+'"><td><button class="nm" data-show="1" style="font-weight:600;background:none;border:0;padding:0;min-height:0;text-decoration:underline;text-underline-offset:3px">'+(l.name?esc(l.name):'<i>No location</i>')+'</button>'+(l.copies?'':' <span class="pill">empty</span>')+'</td><td class="num">'+l.rows+'</td><td class="num">'+l.copies+'</td><td class="num">'+l.selling+'</td><td class="num">'+money(l.value)+'</td><td class="acts2">'+
-   (l.name?'<button class="sm" data-ren="1">Rename or merge</button>'+(l.copies||l.rows?'':' <button class="sm" data-rm="1">Remove</button>'):'')+'</td></tr>').join('')+'</tbody></table></div>'+
+   (l.name?(l.copies>l.selling?'<button class="sm" data-bq="1">Queue to list</button> ':'')+'<button class="sm" data-ren="1">Rename or merge</button>'+(l.copies||l.rows?'':' <button class="sm" data-rm="1">Remove</button>'):'')+'</td></tr>').join('')+'</tbody></table></div>'+
   '<p class="note">Rename a location to the name of another one to merge them. Every card that moves shows up in the change log.</p>';
 }
 $('#locq').addEventListener('input',()=>renderLocs());
@@ -243,6 +244,7 @@ $('#bNewLoc').onclick=async()=>{const n=$('#newLoc').value.trim();if(!n)return $
 $('#newLoc').onkeydown=e=>{if(e.key==='Enter')$('#bNewLoc').click()};
 $('#bDeck').onclick=()=>openDeck();
 $('#locsBody').addEventListener('click',async e=>{const b=e.target.closest('button');if(!b)return;const tr=b.closest('tr');const name=tr.dataset.loc;
+ if(b.dataset.bq)return openBulkList({loc:name},'Everything in '+name);
  if(b.dataset.show){st.loc=name;st.limit=100;remember();facets();$('#fLoc').value=name;return tab('cards')}
  if(b.dataset.rm){try{await api('POST','/api/locations/delete',{name});savedLocs=savedLocs.filter(l=>l!==name);facets();renderLocs()}catch(err){toast(err.message)}return}
  if(b.dataset.ren){const td=b.parentNode;
@@ -329,6 +331,28 @@ function openList(r){
  $('#bLq').onclick=async()=>{try{const q=await api('POST','/api/queue',{card:r.id,qty:+$('#lqN').value,price:$('#lqP').value,cond:$('#lqC').value,note:$('#lqNote').value});
   queue.push(q);closeDlg();render();toast(q.qty+' '+r.name+' queued to list')}catch(e){toast(e.message,6000)}};
 }
+function openBulkList(target,label){
+ const rows=target.loc!=null?all.filter(r=>(r.loc||'')===target.loc):all.filter(r=>target.cards.includes(r.id));
+ const count=one=>{let n=0,c=0;for(const r of rows){const f=freeFor(r);if(f>0){n++;c+=one?1:f}}return [n,c]};
+ openDlg('<h2>Queue to list on TCGplayer</h2><p class="note">'+esc(label)+(target.loc!=null?' ('+rows.length+' rows)':'')+'. Copies already listed or queued are left out. Nothing posts to TCGplayer; these go on the To list tab.</p>'+
+  '<div class="form"><label>Copies<select id="bqN"><option value="all">All unlisted copies</option><option value="1">1 of each card</option></select></label>'+
+  '<label>Price<select id="bqP"><option value="market">Scryfall market price</option><option value="none">Leave blank</option></select></label>'+
+  '<label>Condition'+condSel('Near Mint','id="bqC"')+'</label></div><p id="bqSum"></p>'+
+  '<div class="row"><button data-close="1">Cancel</button><button class="pri" id="bBq"></button></div>');
+ const upd=()=>{const [n,c]=count($('#bqN').value==='1');$('#bqSum').textContent=n?c+' cards from '+n+' rows will be queued.':'Every copy here is already listed or queued.';
+  $('#bBq').textContent=n?'Queue '+c+' cards':'Nothing to queue';$('#bBq').disabled=!n};
+ $('#bqN').onchange=upd;upd();
+ $('#bBq').onclick=async()=>{const b=$('#bBq');b.disabled=true;b.textContent='Queuing…';
+  try{const res=await api('POST','/api/queue/bulk',{...target,qty:$('#bqN').value,price:$('#bqP').value,cond:$('#bqC').value});
+   closeDlg();sel.clear();queue=(await api('GET','/api/queue')).queue;render();if(st.tab==='locs')renderLocs();
+   toast('Queued '+res.copies+' cards from '+res.rows+' rows to list'+(res.skipped?' ('+res.skipped+' rows had nothing left to list)':''),6000)}
+  catch(e){b.disabled=false;b.textContent='Try again';toast(e.message,8000)}};
+}
+const twoStep=(b,label,fn)=>{if(!b.dataset.sure){b.dataset.sure='1';const t=b.textContent;b.textContent=label;setTimeout(()=>{if(b.isConnected){delete b.dataset.sure;b.textContent=t}},4000);return}delete b.dataset.sure;fn()};
+$('#bAllListed').onclick=e=>{if(!queue.length)return toast('The queue is empty.');const n=queue.reduce((a,q)=>a+q.qty,0);
+ twoStep(e.target,'Mark all '+n+' listed?',async()=>{try{const res=await api('POST','/api/queue/listed-all',{});await load();renderQueue();toast(res.done+' listings marked listed. Selling counts went up.')}catch(err){toast(err.message)}})};
+$('#bClearQ').onclick=e=>{if(!queue.length)return toast('The queue is empty.');
+ twoStep(e.target,'Clear all '+queue.length+'?',async()=>{try{const res=await api('POST','/api/queue/clear',{});queue=[];renderQueue();render();toast(res.done+' entries taken off the queue')}catch(err){toast(err.message)}})};
 function renderQueue(){
  $('#tQueue').textContent=queue.length?'To list ('+queue.reduce((a,q)=>a+q.qty,0)+')':'To list';
  if(!queue.length){$('#queueBody').innerHTML='<div class="empty"><p>Nothing waiting to be listed. Use <b>List</b> on any card to queue copies for TCGplayer.</p></div>';return}

@@ -84,4 +84,26 @@ st, d = call("GET", "/api/scry/prints?name=Thoughtseize"); ok(st == 200 and len(
 st, d = call("GET", "/api/log?limit=500"); kinds = {r["kind"] for r in d["rows"]}
 ok({"bulk", "sale", "queue", "field"} <= kinds, "log has bulk/sale/queue entries: %s" % kinds)
 st, d = call("GET", "/api/log?kind=field&field=loc"); ok(d["total"] >= 8, "location log entries %d" % d["total"])
+# bulk queue
+import time
+call("POST", "/api/prices/refresh")
+for _ in range(50):
+    if not call("GET", "/api/prices/status")[1]["running"]: break
+    time.sleep(0.1)
+call("POST", "/api/queue/clear", {})
+ok(call("GET", "/api/queue")[1]["queue"] == [], "queue cleared")
+loc_rows = [r for r in cards() if r["loc"] == "Binder A"]
+free = sum(r["qty"] - min(r["sell"], r["qty"]) for r in loc_rows)
+st, d = call("POST", "/api/queue/bulk", {"loc": "Binder A", "qty": "all", "price": "market", "cond": "Near Mint"})
+ok(st == 200 and d["copies"] == free, "bulk queue whole location: %s of %d" % (d, free))
+q = call("GET", "/api/queue")[1]["queue"]
+ok(all(x["cond"] == "Near Mint" for x in q) and any(x["price"] is not None for x in q), "market price + condition set")
+st, d = call("POST", "/api/queue/bulk", {"loc": "Binder A"}); ok(d["copies"] == 0 and d["skipped"] == len(loc_rows), "nothing queued twice")
+ids = [r["id"] for r in cards() if r["loc"] != "Binder A" and r["qty"] - min(r["sell"], r["qty"]) > 0][:2]
+st, d = call("POST", "/api/queue/bulk", {"cards": ids, "qty": "1", "price": "none"}); ok(len(ids) == 2 and d["rows"] == 2 and d["copies"] == 2, "bulk queue selection, 1 each: %s" % d)
+before = {r["id"]: r["sell"] for r in cards()}
+n = sum(x["qty"] for x in call("GET", "/api/queue")[1]["queue"])
+st, d = call("POST", "/api/queue/listed-all", {}); ok(d["done"] >= 2 and call("GET", "/api/queue")[1]["queue"] == [], "mark all listed")
+ok(sum(r["sell"] for r in cards()) - sum(before.values()) == n, "selling rose by the queued copies (%d)" % n)
+ok(all(r["sell"] <= r["qty"] for r in cards()), "selling never above quantity")
 print("ALL PASS")

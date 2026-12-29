@@ -650,6 +650,80 @@ def queue_add(o, source="page"):
     return queue_out(c.execute(QUEUE_SQL + "WHERE q.id=?", (qid,)).fetchone())
 
 
+def market_price(r):
+    """Scryfall price for a row's finish (needs CARD_SQL's usd columns)."""
+    u, f, e = r["usd"], r["usd_foil"], r["usd_etched"]
+    p = (f if f is not None else u) if r["finish"] == "foil" else \
+        (e if e is not None else f if f is not None else u) if r["finish"] == "etched" else (u if u is not None else f)
+    return None if p is None else round(p, 2)
+
+
+def queue_bulk(o, source="page"):
+    """Queue many rows at once: ids, or every row in a location. qty "all" queues every copy that isn't listed
+    or queued yet, otherwise 1 copy of each. price "market" uses the Scryfall price; "none" leaves it blank."""
+    ids = o.get("cards")
+    loc = o.get("loc")
+    one = str(o.get("qty", "all")) == "1"
+    use_market = o.get("price", "market") == "market"
+    cond = str(o.get("cond") or "").strip()[:40]
+    with write_lock:
+        c = db()
+        try:
+            if loc is not None:
+                rows = c.execute(CARD_SQL + "WHERE c.loc=? ORDER BY c.id", (str(loc),)).fetchall()
+            else:
+                try:
+                    want = [int(i) for i in ids or []]
+                except (TypeError, ValueError):
+                    raise ValueError("Pick the cards to queue.")
+                rows = [r for r in (get_card(i) for i in want) if r]
+            added = copies = skipped = 0
+            now = time.time()
+            for r in rows:
+                free = _unlisted_free(r["id"])
+                n = min(1, free) if one else free
+                if n <= 0:
+                    skipped += 1
+                    continue
+                price = market_price(r) if use_market else None
+                c.execute("INSERT INTO queue(card_id, qty, price, cond, note, created_at) VALUES(?,?,?,?,?,?)",
+                          (r["id"], n, price, cond, "", now))
+                add_log("queue", r, source=source, msg="Queued %d to list on TCGplayer%s" % (n, " at $%.2f" % price if price is not None else ""))
+                added += 1
+                copies += n
+            if added:
+                add_log("bulk", name="Whole collection", loc=loc, source=source,
+                        msg="Queued %d cards from %d rows to list on TCGplayer%s" % (copies, added, ' from "%s"' % loc if loc else ""))
+            c.commit()
+        except Exception:
+            c.rollback()
+            raise
+    return {"rows": added, "copies": copies, "skipped": skipped}
+
+
+def queue_finish_all(o, listed, source="page"):
+    """Mark every queue entry (or the given ids) listed, or take them off the queue."""
+    ids = o.get("ids")
+    with write_lock:
+        qids = [r[0] for r in db().execute("SELECT id FROM queue ORDER BY created_at, id")]
+    if ids is not None:
+        keep = {int(i) for i in ids}
+        qids = [q for q in qids if q in keep]
+    done = 0
+    for qid in qids:
+        try:
+            queue_remove(qid, listed=listed, source=source)
+            done += 1
+        except LookupError:
+            pass
+    if done:
+        with write_lock:
+            add_log("bulk", name="Whole collection", source=source,
+                    msg=("Marked %d queued listings as listed" if listed else "Took %d entries off the listing queue") % done)
+            db().commit()
+    return {"done": done}
+
+
 def queue_update(qid, o):
     with write_lock:
         c = db()
@@ -1193,6 +1267,12 @@ class H(BaseHTTPRequestHandler):
                 return self.send(200, mark_sold(int(m.group(1)), (self.jbody() or {}).get("qty") or 1))
             if p == "/api/queue":
                 return self.send(200, queue_add(self.jbody()))
+            if p == "/api/queue/bulk":
+                return self.send(200, queue_bulk(self.jbody()))
+            if p == "/api/queue/listed-all":
+                return self.send(200, queue_finish_all(self.jbody(), listed=True))
+            if p == "/api/queue/clear":
+                return self.send(200, queue_finish_all(self.jbody(), listed=False))
             m = re.match(r"^/api/queue/(\d+)/listed$", p)
             if m:
                 return self.send(200, {"card": queue_remove(int(m.group(1)), listed=True)})
