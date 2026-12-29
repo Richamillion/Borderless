@@ -1,5 +1,7 @@
 # Borderless
 
+<p align="center"><img src="docs/logo/borderless-logo.png" alt="Borderless logo: a hand holding up a glowing card" width="220"></p>
+
 A small self-hosted website for a Magic: The Gathering collection.
 
 - Search and filter by name, set, location, finish, rarity and whether a card is selling
