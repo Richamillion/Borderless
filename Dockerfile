@@ -8,7 +8,9 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 COPY app/ /app/
-RUN mkdir -p /data && chmod 0777 /data
+# Owned by nobody:users (99:100), the usual Unraid appdata owner, instead of open to everyone
+RUN mkdir -p /data && chown 99:100 /data && chmod 0750 /data
+USER 99:100
 
 EXPOSE 8080
 VOLUME ["/data"]

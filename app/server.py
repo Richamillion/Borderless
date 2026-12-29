@@ -17,6 +17,8 @@ UA = os.environ.get("SCRYFALL_USER_AGENT", "Borderless/1.0")
 REFRESH_HOURS = float(os.environ.get("PRICE_REFRESH_HOURS", "24") or 0)
 AUTH_USER = os.environ.get("AUTH_USER", "")
 AUTH_PASS = os.environ.get("AUTH_PASSWORD", "")
+# Extra origins allowed to change data, e.g. "https://cards.example.com" behind a reverse proxy that rewrites Host.
+ALLOWED_ORIGINS = {o.strip().rstrip("/").lower() for o in os.environ.get("ALLOWED_ORIGINS", "").split(",") if o.strip()}
 STATIC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
 SCHEMA_VERSION = 2
 
@@ -1039,6 +1041,33 @@ class H(BaseHTTPRequestHandler):
     def err(self, code, msg):
         self.send(code, {"error": msg})
 
+    # Requests that change data must come from this site, not from another page in the browser,
+    # and must carry a body type a plain HTML form can't send (JSON or CSV).
+    BODY_TYPES = ("application/json", "text/csv")
+
+    def same_site(self):
+        fetch_site = self.headers.get("Sec-Fetch-Site", "")
+        if fetch_site and fetch_site not in ("same-origin", "none"):
+            return False
+        origin = self.headers.get("Origin")
+        if origin is not None:
+            same_host = urlparse(origin).netloc.lower() == (self.headers.get("Host") or "").lower()
+            if origin == "null" or not (same_host or origin.rstrip("/").lower() in ALLOWED_ORIGINS):
+                return False
+        if int(self.headers.get("Content-Length") or 0) > 0:
+            ctype = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+            if ctype not in self.BODY_TYPES:
+                return False
+        return True
+
+    def allowed(self):
+        if not self.authed():
+            return False
+        if not self.same_site():
+            self.err(403, "Changes must come from this site's own page, as JSON or CSV.")
+            return False
+        return True
+
     def body(self):
         n = int(self.headers.get("Content-Length") or 0)
         if n > 50 * 1024 * 1024:
@@ -1132,7 +1161,7 @@ class H(BaseHTTPRequestHandler):
 
     def static(self, name):
         path = os.path.normpath(os.path.join(STATIC, name))
-        if not path.startswith(STATIC) or not os.path.isfile(path):
+        if not path.startswith(STATIC + os.sep) or not os.path.isfile(path):
             return self.err(404, "not found")
         ctype = {".html": "text/html; charset=utf-8", ".js": "text/javascript", ".css": "text/css",
                  ".svg": "image/svg+xml", ".png": "image/png"}.get(os.path.splitext(path)[1], "application/octet-stream")
@@ -1194,7 +1223,7 @@ class H(BaseHTTPRequestHandler):
         return "\ufeff" + out.getvalue()
 
     def do_POST(self):
-        if not self.authed():
+        if not self.allowed():
             return
         u = urlparse(self.path)
         q = {k: v[-1] for k, v in parse_qs(u.query).items()}
@@ -1286,7 +1315,7 @@ class H(BaseHTTPRequestHandler):
             return self.err(500, str(e))
 
     def do_PATCH(self):
-        if not self.authed():
+        if not self.allowed():
             return
         p = urlparse(self.path).path
         mq = re.match(r"^/api/queue/(\d+)$", p)
@@ -1341,7 +1370,7 @@ class H(BaseHTTPRequestHandler):
             return self.err(500, str(e))
 
     def do_DELETE(self):
-        if not self.authed():
+        if not self.allowed():
             return
         p = urlparse(self.path).path
         try:

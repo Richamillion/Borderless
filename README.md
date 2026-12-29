@@ -89,6 +89,7 @@ To build on the server instead of pulling (for example while trying a change bef
 | `PUID` / `PGID` | `99` / `100` | User the container runs as |
 | `PRICE_REFRESH_HOURS` | `24` | Hours between automatic price updates, `0` for off |
 | `AUTH_USER` / `AUTH_PASSWORD` | empty | Set both to require a sign-in |
+| `ALLOWED_ORIGINS` | empty | Extra page addresses allowed to make changes, comma-separated, e.g. `https://cards.example.com` behind a reverse proxy that rewrites the Host header |
 
 Keep it on your home network. Don't forward its port to the internet; use your VPN to reach it from outside.
 
@@ -134,6 +135,8 @@ To hold at a known version, tag a release in git (`git tag v1.0.0 && git push --
 | `GET /healthz` | Health check |
 
 Every change through the API lands in the change log like a change on the page.
+
+Changes (POST, PATCH, DELETE) must send JSON (`application/json`) or, for imports, `text/csv`, and are refused with 403 when a browser says they came from another site. Scripts that send no `Origin` header work as before.
 
 ## Files
 
