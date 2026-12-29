@@ -1,3 +1,5 @@
+// Borderless - Copyright (C) 2026 Richamillion (https://github.com/Richamillion)
+// Licensed under the GNU General Public License v3.0. Keep this notice when you share or change this file.
 'use strict';
 {
 const $=s=>document.querySelector(s);
