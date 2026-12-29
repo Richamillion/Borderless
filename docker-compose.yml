@@ -1,16 +1,13 @@
-# Borderless: one container, data in a bind-mounted folder.
-# Set IMAGE in .env to your own ghcr.io image (see README).
+# Borderless: one container, data in ./data. Optional settings go in .env (see .env.example).
 services:
   borderless:
-    # Prebuilt image from GitHub (built by .github/workflows/image.yml).
-    image: ${IMAGE:?Set IMAGE in .env, e.g. ghcr.io/your-github-user/borderless:latest}
-    # To build on the server instead, comment out the image line above and use:
-    # build:
-    #   context: .
+    image: ${IMAGE:-richamillion/borderless:latest}
+    # To build from this folder instead, comment out the image line and use:
+    # build: .
     container_name: borderless
     restart: unless-stopped
-    # Unraid's usual owner for appdata files is nobody:users (99:100).
-    user: "${PUID:-99}:${PGID:-100}"
+    # Runs as this user; it must be able to write to the data folder.
+    user: "${PUID:-1000}:${PGID:-1000}"
     # No extra Linux capabilities and no privilege escalation; the app needs neither.
     cap_drop:
       - ALL
@@ -25,5 +22,6 @@ services:
       # Optional sign-in for the site. Leave both empty for none.
       AUTH_USER: ${AUTH_USER:-}
       AUTH_PASSWORD: ${AUTH_PASSWORD:-}
+      ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-}
     volumes:
-      - ${APPDATA:-/mnt/user/appdata/borderless/data}:/data
+      - ${DATA:-./data}:/data
